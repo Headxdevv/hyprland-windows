@@ -1,8 +1,8 @@
-# Hyprland Windows
+# Psychon's Hyprland Windows
 
 **A Hyprland-inspired tiling window manager for Windows, by HeadX / Psychon Studios.**
 
-Hyprland Windows is an independent Windhawk mod, not an official Hyprland build or a Wayland compositor. It arranges native Windows apps and keeps virtual workspaces per monitor.
+Psychon's Hyprland Windows is an independent Windhawk mod, not an official Hyprland build or a Wayland compositor. It arranges native Windows apps and keeps virtual workspaces per monitor.
 
 ## What you get
 
@@ -28,8 +28,8 @@ Use **Alt + T** to tile a manually floated window again. Native **Win + Tab** an
 ## Install
 
 1. Install [Windhawk](https://windhawk.net/). This project targets Windows 11 x64 and was built with Windhawk 1.7.3's toolchain.
-2. Disable HawkTile and any other automatic window tiler before enabling this mod.
-3. In Windhawk, create a new mod, replace the template with [`hyprland-windows.wh.cpp`](hyprland-windows.wh.cpp), and choose **Compile Mod**. The separate `hyprland-windows` ID keeps the old mod intact.
+2. Disable earlier previews of this mod, HawkTile, and any other automatic window tiler before enabling this mod.
+3. In Windhawk, create a new mod, replace the template with [`psychons-hyprland-windows.wh.cpp`](psychons-hyprland-windows.wh.cpp), and choose **Compile Mod**. The separate `psychons-hyprland-windows` ID keeps the old mod intact.
 4. Open the mod's settings to configure animations, layouts, and app rules.
 
 | Shortcut | Action |

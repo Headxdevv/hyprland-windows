@@ -1,6 +1,6 @@
 // ==WindhawkMod==
-// @id              hyprland-windows
-// @name            Hyprland Windows
+// @id              psychons-hyprland-windows
+// @name            Psychon's Hyprland Windows
 // @description     Animated keyboard tiling and per-monitor workspaces for Windows.
 // @version         0.2.0
 // @author          HeadX (Psychon Studios)
@@ -39,7 +39,7 @@ SOFTWARE.
 
 // ==WindhawkModReadme==
 /*
-# Hyprland Windows
+# Psychon's Hyprland Windows
 
 A keyboard-driven tiling window manager for Windows. It runs as a Windhawk
 tool mod in its own `windhawk.exe` process, so it never injects into Explorer
@@ -399,7 +399,7 @@ inline constexpr DWORD kDwmBorderColor = 34;          // DWMWA_BORDER_COLOR (Win
 inline constexpr COLORREF kDwmColorDefault = 0xFFFFFFFF;  // DWMWA_COLOR_DEFAULT
 
 // ---- Engine window plumbing --------------------------------------------------
-inline constexpr wchar_t kEngineWindowClass[] = L"HyprlandWindowsEngine";
+inline constexpr wchar_t kEngineWindowClass[] = L"PsychonsHyprlandWindowsEngine";
 inline constexpr UINT WM_HT_RELOAD = WM_APP + 1;      // posted by NotifySettingsChanged
 inline constexpr UINT_PTR kTimerRetile = 1;           // debounce, 15 ms
 inline constexpr UINT_PTR kTimerPending = 2;          // deferred window checks, 80 ms
@@ -6119,7 +6119,7 @@ HWND CreateEngineWindow() {
     }
 
     HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                                kEngineWindowClass, L"Hyprland Windows", WS_POPUP, 0, 0,
+                                kEngineWindowClass, L"Psychon's Hyprland Windows", WS_POPUP, 0, 0,
                                 0, 0, nullptr, nullptr, s_hinst, nullptr);
     if (!hwnd) {
         HT_LOG(L"CreateWindowExW failed (%lu)", GetLastError());
