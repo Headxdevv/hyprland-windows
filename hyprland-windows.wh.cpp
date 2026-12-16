@@ -343,11 +343,6 @@ the mod starts.
     - command: toggletiling
   $name: Key bindings
   $description: Each entry is a key combination and a command (see the mod details for the list)
-- advanced:
-  - debugLog: false
-    $name: Debug log file
-    $description: Write hawktile.log to the mod's storage folder (for troubleshooting)
-  $name: Advanced
 */
 // ==/WindhawkModSettings==
 
@@ -379,35 +374,14 @@ the mod starts.
 #include <unordered_set>
 #include <vector>
 
-// HT_LOG is a statement. Normally it is plain Wh_Log, whose arguments are only
-// evaluated when Windhawk logging is on and which records line and function.
-// Only while the "debug log file" setting is on does it go through LogLine,
-// which formats the text itself so it can also append it to hawktile.log.
+// Use Windhawk’s built-in log switch; no separate log file.
 #ifdef HT_STANDALONE
 #define HT_LOG(fmt, ...) (fwprintf(stderr, fmt L"\n", ##__VA_ARGS__))
 #else
-#define HT_LOG(fmt, ...)                       \
-    do {                                       \
-        if (::ht::DebugLogFileEnabled()) {     \
-            ::ht::LogLine(fmt, ##__VA_ARGS__); \
-        } else {                               \
-            Wh_Log(fmt, ##__VA_ARGS__);        \
-        }                                      \
-    } while (0)
+#define HT_LOG(fmt, ...) Wh_Log(fmt, ##__VA_ARGS__)
 #endif
 
 namespace ht {
-
-// 30_win32.cpp. printf-style (wide). Formats with _vsnwprintf into a
-// 1024-char buffer (truncating), forwards to Wh_Log(L"%s", buf), and when
-// g.settings.debugLog is set also appends "HH:MM:SS.mmm <text>\r\n" (UTF-8) to
-// "<Wh_GetModStoragePath>\hawktile.log" (directory created if missing; file
-// deleted first when it exceeds 2 MB). May be called from any thread.
-void LogLine(const wchar_t* format, ...);
-
-// 30_win32.cpp. Returns g.settings.debugLog (read without locking; a stale
-// value only routes one log line the other way).
-bool DebugLogFileEnabled();
 
 // ---- DWM constants (defined here so older SDK headers are not a problem) ----
 inline constexpr DWORD kDwmExtendedFrameBounds = 9;   // DWMWA_EXTENDED_FRAME_BOUNDS
@@ -603,7 +577,6 @@ struct Settings {
     bool attentionDots = true;       // indicators.notificationDots
     bool followActivation = true;    // windows.followActivation
     int taskbarIndicatorOffset = 12; // indicators.taskbarOffset (96-dpi px), clamped 0..2000
-    bool debugLog = false;           // advanced.debugLog
     std::vector<MatchRule> floatRules;   // rules.float[i]
     std::vector<MatchRule> ignoreRules;  // rules.ignore[i]
     std::vector<Binding> bindings;       // binds[i].keys / binds[i].command
@@ -1612,58 +1585,6 @@ bool MoveOnce(HWND hwnd, const RECT& rc) {
     return true;
 }
 
-#ifndef HT_STANDALONE
-constexpr DWORD kLogMaxFileBytes = 2 * 1024 * 1024;
-
-// Appends "HH:MM:SS.mmm <text>\r\n" as UTF-8 to <mod storage>\hawktile.log.
-// Every failure is ignored. Called only from LogLine.
-void LogAppendToFile(const wchar_t* text) {
-    WCHAR dir[MAX_PATH] = {};
-    if (Wh_GetModStoragePath(dir, MAX_PATH) == 0) {
-        return;
-    }
-    if (!CreateDirectoryW(dir, nullptr) &&
-        GetLastError() != ERROR_ALREADY_EXISTS) {
-        return;
-    }
-    const std::wstring path = std::wstring(dir) + L"\\hawktile.log";
-
-    WIN32_FILE_ATTRIBUTE_DATA info{};
-    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info) &&
-        (info.nFileSizeHigh != 0 || info.nFileSizeLow > kLogMaxFileBytes)) {
-        DeleteFileW(path.c_str());
-    }
-
-    const HANDLE file = CreateFileW(path.c_str(), FILE_APPEND_DATA,
-                                    FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                                    OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
-        return;
-    }
-
-    SYSTEMTIME now{};
-    GetLocalTime(&now);
-    WCHAR stamp[16] = {};
-    swprintf(stamp, 16, L"%02u:%02u:%02u.%03u ", now.wHour, now.wMinute,
-             now.wSecond, now.wMilliseconds);
-    std::wstring line = stamp;
-    line += text;
-    line += L"\r\n";
-
-    const int length = static_cast<int>(line.size());
-    const int bytes = WideCharToMultiByte(CP_UTF8, 0, line.c_str(), length,
-                                          nullptr, 0, nullptr, nullptr);
-    if (bytes > 0) {
-        std::string utf8(static_cast<size_t>(bytes), '\0');
-        WideCharToMultiByte(CP_UTF8, 0, line.c_str(), length, utf8.data(),
-                            bytes, nullptr, nullptr);
-        DWORD written = 0;
-        WriteFile(file, utf8.data(), static_cast<DWORD>(utf8.size()), &written,
-                  nullptr);
-    }
-    CloseHandle(file);
-}
-#endif
 
 }  // namespace
 
@@ -1930,27 +1851,6 @@ void RestoreLeftoverHiddenWindows() {
     }
     HT_LOG(L"RestoreLeftoverHiddenWindows: showed %d window(s)", shown);
     Wh_DeleteValue(kHiddenKey);
-#endif
-}
-
-bool DebugLogFileEnabled() { return g.settings.debugLog; }
-
-void LogLine(const wchar_t* format, ...) {
-    wchar_t buf[1024] = {};
-    va_list args;
-    va_start(args, format);
-    // Negative return = truncated. buf[1023] is forced to NUL below either way.
-    _vsnwprintf(buf, 1023, format, args);
-    va_end(args);
-    buf[1023] = L'\0';
-
-#ifndef HT_STANDALONE
-    Wh_Log(L"%s", buf);
-    if (g.settings.debugLog) {
-        LogAppendToFile(buf);
-    }
-#else
-    fwprintf(stderr, L"%s\n", buf);
 #endif
 }
 
@@ -2280,9 +2180,6 @@ void ReadBindings(Settings& s) {
 }
 
 void ReadWindhawkSettings(Settings& s) {
-    // Read first: LoadSettings passes g.settings, and LogLine checks debugLog,
-    // so the rest of this load is written to the file when it is on.
-    s.debugLog = Wh_GetIntSetting(L"advanced.debugLog") != 0;
     s.animateTiles = Wh_GetIntSetting(L"animations.disableMotion") == 0;
     const int duration = Wh_GetIntSetting(L"animations.durationMs");
     s.animationMs = duration ? std::clamp(duration, 60, 600) : 180;
@@ -2581,7 +2478,7 @@ void LoadSettings(Settings& s) {
            L"tileMaximized=%d, workspaceOsd=%d, indicatorDuration=%d ms, "
            L"taskbarIndicator=%d, taskbarIndicatorOffset=%d px, "
            L"attentionDots=%d, followActivation=%d, holdOverview=%d, "
-           L"holdDelayMs=%d, debugLog=%d",
+           L"holdDelayMs=%d",
            s.outerGap, s.innerGap, s.workspaceCount, LayoutName(s.defaultLayout),
            static_cast<int>(s.floatRules.size()),
            static_cast<int>(s.ignoreRules.size()),
@@ -2590,7 +2487,7 @@ void LoadSettings(Settings& s) {
            s.osdDurationMs, static_cast<int>(s.taskbarIndicator),
            s.taskbarIndicatorOffset, static_cast<int>(s.attentionDots),
            static_cast<int>(s.followActivation), static_cast<int>(s.holdOverview),
-           s.holdDelayMs, static_cast<int>(s.debugLog));
+           s.holdDelayMs);
 }
 
 }  // namespace ht
