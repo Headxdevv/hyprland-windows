@@ -2,7 +2,7 @@
 // @id              hyprland-windows
 // @name            Hyprland Windows
 // @description     Animated keyboard tiling and per-monitor workspaces for Windows.
-// @version         0.1.0
+// @version         0.2.0
 // @author          HeadX (Psychon Studios)
 // @github          https://github.com/Headxdevv
 // @homepage        https://github.com/Headxdevv/hyprland-windows
@@ -63,6 +63,7 @@ or your apps.
 - Ignore rules apply to already managed windows after saving settings.
 - Optional wildcard rules: `processglob:`, `classglob:`, or `titleglob:`.
 - `workspace last` returns to the last workspace on the focused monitor.
+- Optional Win+mouse gestures on managed windows: drag, resize, maximize and close.
 - Disable HawkTile before enabling this mod so the two managers do not compete.
 
 ## Default keys
@@ -230,6 +231,14 @@ the mod starts.
     $description: Hex color RRGGBB
     #! $format: colorRgb
   $name: Focus border
+- gestures:
+  - enabled: false
+    $name: Win + mouse on managed windows
+    $description: Win + left drag moves; Win + right drag resizes; Win + middle click maximizes or restores.
+  - close: false
+    $name: Allow Win + Shift + middle click to close a window
+    $description: Sends an ordinary close request; an app may prompt to save.
+  $name: Mouse gestures
 - spacing:
   - smartGaps: false
     $name: Remove outer gaps for a single tiled window
@@ -401,6 +410,7 @@ inline constexpr UINT_PTR kTimerBarPoll = 7;          // periodic taskbar-indica
 inline constexpr UINT_PTR kTimerHold = 8;             // left Alt held long enough → overview, settings.holdDelayMs
 inline constexpr UINT_PTR kTimerHoldPoll = 9;         // overview open: is left Alt still down? 100 ms
 inline constexpr UINT_PTR kTimerAnimate = 10;
+inline constexpr UINT_PTR kTimerMouseGesture = 11;
 inline constexpr int kHotkeyIdBase = 0x100;           // hotkey id = base + binding index
 inline constexpr BYTE kMenuMaskVk = 0xE8;             // unassigned VK used to mask Alt/Win
 
@@ -558,6 +568,8 @@ struct Settings {
     int animationMs = 180;
     TileEasing easing = TileEasing::Smooth;
     bool smartGaps = false;
+    bool mouseGestures = false;
+    bool mouseClose = false;
     int outerGap = 8;                // layout.outerGap, clamped 0..200
     int innerGap = 8;                // layout.innerGap, clamped 0..200
     int workspaceCount = 9;          // layout.workspaces, clamped 1..9
@@ -2187,6 +2199,8 @@ void ReadWindhawkSettings(Settings& s) {
     if (easing == L"quick") s.easing = TileEasing::Quick;
     if (easing == L"linear") s.easing = TileEasing::Linear;
     s.smartGaps = Wh_GetIntSetting(L"spacing.smartGaps") != 0;
+    s.mouseGestures = Wh_GetIntSetting(L"gestures.enabled") != 0;
+    s.mouseClose = Wh_GetIntSetting(L"gestures.close") != 0;
     s.outerGap = std::clamp(Wh_GetIntSetting(L"layout.outerGap"), 0, 200);
     s.innerGap = std::clamp(Wh_GetIntSetting(L"layout.innerGap"), 0, 200);
     s.workspaceCount = std::clamp(Wh_GetIntSetting(L"layout.workspaces"), 1, 9);
@@ -5348,6 +5362,7 @@ DWORD s_threadId = 0;
 HANDLE s_initEvent = nullptr;
 bool s_initOk = false;
 std::vector<HWINEVENTHOOK> s_hooks;
+HHOOK s_gestureHook = nullptr;
 HINSTANCE s_hinst = nullptr;
 UINT s_shellHookMsg = 0;  // "SHELLHOOK" registered message id
 
@@ -5750,6 +5765,187 @@ void OnRawKey(const RAWKEYBOARD& key) {
     }
 }
 
+// The hook filters only an explicit Win+button chord. Geometry is handled on
+// the engine timer, never in the mouse callback.
+enum class GestureAction { Move, Resize, Maximize, Close };
+
+struct MouseGesture {
+    HWND window = nullptr;
+    DWORD pid = 0;
+    GestureAction action = GestureAction::Move;
+    UINT upMessage = 0;
+    POINT start{};
+    POINT latest{};
+    RECT original{};
+    RECT last{};
+    ULONGLONG started = 0;
+    bool released = false;
+    bool dragging = false;
+    bool masked = false;
+};
+
+MouseGesture s_gesture;
+
+RECT GestureRect(const RECT& original, POINT from, POINT to, bool resize,
+                 LONG minWidth, LONG minHeight) {
+    RECT rect = original;
+    const LONG dx = to.x - from.x;
+    const LONG dy = to.y - from.y;
+    if (!resize) {
+        OffsetRect(&rect, dx, dy);
+        return rect;
+    }
+    const LONG width = std::min(minWidth, original.right - original.left);
+    const LONG height = std::min(minHeight, original.bottom - original.top);
+    if (from.x < original.left + (original.right - original.left) / 2)
+        rect.left = std::min(rect.left + dx, rect.right - width);
+    else
+        rect.right = std::max(rect.right + dx, rect.left + width);
+    if (from.y < original.top + (original.bottom - original.top) / 2)
+        rect.top = std::min(rect.top + dy, rect.bottom - height);
+    else
+        rect.bottom = std::max(rect.bottom + dy, rect.top + height);
+    return rect;
+}
+
+bool FindGestureWindow(HWND window, DWORD expectedPid, WinLoc* loc) {
+    DWORD pid = 0;
+    return window && GetWindowThreadProcessId(window, &pid) &&
+           (!expectedPid || pid == expectedPid) && IsWindowVisible(window) &&
+           !IsIconic(window) && !g.hiddenByUs.count(window) && Locate(window, loc) &&
+           g.monitors[loc->mon].active == loc->ws;
+}
+
+LRESULT CALLBACK GestureMouseProc(int code, WPARAM msg, LPARAM param) {
+    if (code != HC_ACTION) return CallNextHookEx(nullptr, code, msg, param);
+    const auto& input = *reinterpret_cast<const MSLLHOOKSTRUCT*>(param);
+    if (input.flags & LLMHF_INJECTED) return CallNextHookEx(nullptr, code, msg, param);
+    if (s_gesture.window) {
+        if (msg == WM_MOUSEMOVE && !s_gesture.released) s_gesture.latest = input.pt;
+        if (msg == s_gesture.upMessage && !s_gesture.released) {
+            s_gesture.latest = input.pt;
+            s_gesture.released = true;
+            return 1;
+        }
+        return CallNextHookEx(nullptr, code, msg, param);
+    }
+    if (!g.settings.mouseGestures || g.paused ||
+        (msg != WM_LBUTTONDOWN && msg != WM_RBUTTONDOWN && msg != WM_MBUTTONDOWN) ||
+        (!KeyDown(VK_LWIN) && !KeyDown(VK_RWIN)) || KeyDown(VK_MENU) || KeyDown(VK_CONTROL)) {
+        return CallNextHookEx(nullptr, code, msg, param);
+    }
+    const HWND window = GetAncestor(WindowFromPoint(input.pt), GA_ROOT);
+    WinLoc loc{};
+    if (!FindGestureWindow(window, 0, &loc)) return CallNextHookEx(nullptr, code, msg, param);
+    const bool shift = KeyDown(VK_SHIFT);
+    if (shift && (msg != WM_MBUTTONDOWN || !g.settings.mouseClose))
+        return CallNextHookEx(nullptr, code, msg, param);
+    if (msg != WM_MBUTTONDOWN && IsZoomed(window))
+        return CallNextHookEx(nullptr, code, msg, param);
+    if (msg == WM_RBUTTONDOWN && !(GetWindowLongPtrW(window, GWL_STYLE) & WS_THICKFRAME))
+        return CallNextHookEx(nullptr, code, msg, param);
+    if (msg == WM_MBUTTONDOWN && !shift && !(GetWindowLongPtrW(window, GWL_STYLE) & WS_MAXIMIZEBOX))
+        return CallNextHookEx(nullptr, code, msg, param);
+
+    MouseGesture next;
+    next.window = window;
+    GetWindowThreadProcessId(window, &next.pid);
+    next.start = next.latest = input.pt;
+    if (!next.pid || !GetWindowRect(window, &next.original) ||
+        IsRectEmpty(&next.original) || !SetTimer(g.engineHwnd, kTimerMouseGesture, 15, nullptr))
+        return CallNextHookEx(nullptr, code, msg, param);
+    next.last = next.original;
+    next.started = GetTickCount64();
+    next.upMessage = msg == WM_LBUTTONDOWN ? WM_LBUTTONUP :
+                     msg == WM_RBUTTONDOWN ? WM_RBUTTONUP : WM_MBUTTONUP;
+    next.action = msg == WM_LBUTTONDOWN ? GestureAction::Move :
+                  msg == WM_RBUTTONDOWN ? GestureAction::Resize :
+                  shift ? GestureAction::Close : GestureAction::Maximize;
+    s_gesture = next;
+    return 1;
+}
+
+void EndMouseGesture(HWND engine) {
+    s_gesture = MouseGesture{};
+    KillTimer(engine, kTimerMouseGesture);
+}
+
+void TickMouseGesture(HWND engine) {
+    auto& gesture = s_gesture;
+    WinLoc loc{};
+    if (!gesture.window || !g.settings.mouseGestures || g.paused ||
+        !FindGestureWindow(gesture.window, gesture.pid, &loc)) {
+        EndMouseGesture(engine);
+        return;
+    }
+    const int button = gesture.upMessage == WM_LBUTTONUP ? VK_LBUTTON :
+                       gesture.upMessage == WM_RBUTTONUP ? VK_RBUTTON : VK_MBUTTON;
+    if (!gesture.released && GetTickCount64() - gesture.started > 150 && !KeyDown(button)) {
+        if (gesture.dragging) OnUserDragEnd(gesture.window);
+        EndMouseGesture(engine);
+        return;
+    }
+    if (!gesture.masked) {
+        gesture.masked = true;
+        if (KeyDown(VK_LWIN) || KeyDown(VK_RWIN)) SendMenuMaskKey();
+    }
+    const LONG dx = gesture.latest.x - gesture.start.x;
+    const LONG dy = gesture.latest.y - gesture.start.y;
+    const bool moved = std::abs(dx) >= 5 || std::abs(dy) >= 5;
+    if (gesture.action == GestureAction::Maximize || gesture.action == GestureAction::Close) {
+        if (!gesture.released) return;
+        if (!moved && gesture.action == GestureAction::Close && g.settings.mouseClose)
+            PostMessageW(gesture.window, WM_SYSCOMMAND, SC_CLOSE, 0);
+        else if (!moved && gesture.action == GestureAction::Maximize)
+            ShowWindowAsync(gesture.window, IsZoomed(gesture.window) ? SW_RESTORE : SW_MAXIMIZE);
+        EndMouseGesture(engine);
+        return;
+    }
+    if (IsZoomed(gesture.window)) {
+        EndMouseGesture(engine);
+        return;
+    }
+    if (moved && !gesture.dragging) {
+        gesture.dragging = true;
+        g.motions.erase(gesture.window);
+        if (!loc.floating) {
+            Workspace& ws = g.monitors[loc.mon].workspaces[loc.ws];
+            RemoveFrom(ws.tiled, gesture.window);
+            ws.floating.push_back(gesture.window);
+            RequestRetile();
+            RequestBarUpdate();
+        }
+    }
+    if (gesture.dragging) {
+        const UINT dpi = GetDpiForWindow(gesture.window);
+        const RECT frame = GestureRect(gesture.original, gesture.start, gesture.latest,
+            gesture.action == GestureAction::Resize, MulDiv(160, dpi ? dpi : 96, 96),
+            MulDiv(110, dpi ? dpi : 96, 96));
+        if (!EqualRect(&frame, &gesture.last)) {
+            if (!MoveOnce(gesture.window, frame)) {
+                EndMouseGesture(engine);
+                return;
+            }
+            gesture.last = frame;
+        }
+    }
+    if (gesture.released) {
+        if (gesture.dragging) OnUserDragEnd(gesture.window);
+        EndMouseGesture(engine);
+    }
+}
+
+void SyncMouseGestureHook(HWND hwnd) {
+    if (g.settings.mouseGestures && !s_gestureHook) {
+        s_gestureHook = SetWindowsHookExW(WH_MOUSE_LL, GestureMouseProc, s_hinst, 0);
+        if (!s_gestureHook) HT_LOG(L"Mouse gestures not available (%lu)", GetLastError());
+    } else if (!g.settings.mouseGestures && s_gestureHook) {
+        UnhookWindowsHookEx(s_gestureHook);
+        s_gestureHook = nullptr;
+        EndMouseGesture(hwnd);
+    }
+}
+
 LRESULT CALLBACK EngineWndProc(HWND hwnd, UINT msg, WPARAM wParam,
                                LPARAM lParam) {
     // The registered message id is not a compile-time constant, so no case label.
@@ -5796,6 +5992,9 @@ LRESULT CALLBACK EngineWndProc(HWND hwnd, UINT msg, WPARAM wParam,
 
         case WM_TIMER:
             switch (wParam) {
+                case kTimerMouseGesture:
+                    TickMouseGesture(hwnd);
+                    break;
                 case kTimerAnimate:
                     TickTileMotions(hwnd);
                     break;
@@ -5853,6 +6052,7 @@ LRESULT CALLBACK EngineWndProc(HWND hwnd, UINT msg, WPARAM wParam,
         case WM_HT_RELOAD: {
             UnregisterBindings(hwnd, g.settings.bindings);
             LoadSettings(g.settings);
+            SyncMouseGestureHook(hwnd);
             const int registered = RegisterBindings(hwnd, g.settings.bindings);
             HT_LOG(L"settings reloaded, %d of %d hotkeys registered",
                    registered, static_cast<int>(g.settings.bindings.size()));
@@ -5945,6 +6145,9 @@ void InstallHooks() {
 
 // Always runs in this order, also after a stop request while idle.
 void TeardownEngine(HWND hwnd) {
+    if (s_gestureHook) UnhookWindowsHookEx(s_gestureHook);
+    s_gestureHook = nullptr;
+    EndMouseGesture(hwnd);
     for (HWINEVENTHOOK hook : s_hooks) {
         UnhookWinEvent(hook);
     }
@@ -6041,6 +6244,7 @@ DWORD WINAPI EngineThreadProc(LPVOID) {
     }
 
     InstallHooks();
+    SyncMouseGestureHook(hwnd);
 
     RetileAll();
     OnFocusChanged(GetForegroundWindow());

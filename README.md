@@ -12,6 +12,19 @@ Hyprland Windows is an independent Windhawk mod, not an official Hyprland build 
 - Exact and wildcard app rules. By default, ChatGPT, Claude, Obsidian, and Antigravity are ignored.
 - A `workspace last` command for jumping back to the last workspace on the focused monitor.
 
+### Mouse mode (optional)
+
+In **Settings → Mouse gestures**, turn on **Win + mouse on managed windows**. This affects only visible windows managed by the tiler, not ignored apps or ordinary clicks.
+
+| Gesture | Action |
+| --- | --- |
+| Win + left drag | Move; a tiled window becomes floating after the pointer moves |
+| Win + right drag | Resize from the nearest corner; a tiled window becomes floating |
+| Win + middle click | Maximize or restore |
+| Win + Shift + middle click | Ask the app to close, only if separately enabled |
+
+Use **Alt + T** to tile a manually floated window again. Native **Win + Tab** and title bars are left unchanged.
+
 ## Install
 
 1. Install [Windhawk](https://windhawk.net/). This project targets Windows 11 x64 and was built with Windhawk 1.7.3's toolchain.

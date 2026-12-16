@@ -11,4 +11,6 @@ Test the mod alone after disabling other tilers:
 5. Check the four default ignored apps, then add a narrow wildcard rule, save, and verify an already-open matching window exits tiling. Try ordinary app windows and explicitly elevated ones separately.
 6. Disable the mod while two workspaces contain windows. All hidden windows must come back. If anything behaves unexpectedly, disable this mod and re-enable the previous one.
 
+Mouse mode: enable it, then use a managed test window for each gesture. A short click without a drag must not float a tile. Verify moves across monitors, resizing from all four corners, no action in ignored apps, normal mouse clicks, and no movement after releasing the button. Leave closing off for the first check; if enabled, use a throwaway unsaved Notepad document and confirm it asks to save. Disable the option and retest ordinary clicks. Avoid running two mods that claim the same Win+mouse gestures.
+
 A linked test DLL and passing pure logic tests do not establish that the mod is active or that the animations were visually verified on this PC.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0
+
+- Added optional Win+mouse gestures for managed windows: drag, resize, maximize and restore. Closing is a separate opt-in and uses the app’s normal close request.
+- Gestures leave ignored apps and normal mouse clicks alone.
+
 ## 0.1.0
 
 - Initial independent Windhawk mod with per-monitor tiling and workspaces.

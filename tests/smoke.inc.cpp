@@ -49,5 +49,15 @@ int main() {
     assert(ParseRule(L"titleglob:*picture-in-picture*",&rule) && RuleMatches(rule,facts));
     facts.processName.clear();
     assert(ParseRule(L"processglob:*",&rule) && !RuleMatches(rule,facts));
+    const RECT frame{-400,20,400,620};
+    const RECT shift = GestureRect(frame,{-100,200},{0,150},false,160,110);
+    assert(shift.left==-300 && shift.top==-30 && shift.right==500 && shift.bottom==570);
+    const RECT shrinkNW = GestureRect(frame,{-300,100},{1500,1500},true,160,110);
+    assert(shrinkNW.right==400 && shrinkNW.bottom==620 && shrinkNW.left==240 && shrinkNW.top==510);
+    const RECT shrinkSE = GestureRect(frame,{300,550},{-1500,-1500},true,160,110);
+    assert(shrinkSE.left==-400 && shrinkSE.top==20 && shrinkSE.right==-240 && shrinkSE.bottom==130);
+    const RECT grow = GestureRect(frame,{300,100},{380,50},true,160,110);
+    assert(grow.left==-400 && grow.bottom==620 && grow.right==480 && grow.top==-30);
+    std::puts("Gesture geometry passed: move, corner resize and minimum sizes.");
     std::puts("Passed: easing, placement, 60 grid cases, workspace-last command, app rule matching.");
 }
